@@ -2,6 +2,8 @@ import logging
 import signal
 import threading
 import time
+from datetime import date, datetime
+from decimal import Decimal
 
 from psycopg.types.json import Jsonb
 
@@ -23,6 +25,19 @@ def publish_heartbeat():
         stop.wait(3)
 
 
+def payload_rows(value):
+    """JSON-safe copy of a database row or result for the jobs table."""
+    if isinstance(value, dict):
+        return {key: payload_rows(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [payload_rows(item) for item in value]
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    return value
+
+
 def perform_one() -> bool:
     with transaction() as conn:
         job = conn.execute(
@@ -34,7 +49,7 @@ def perform_one() -> bool:
 
         try:
             with conn.transaction():
-                result = Jsonb(run(conn, job["kind"], job["payload"]))
+                result = Jsonb(payload_rows(run(conn, job["kind"], job["payload"])))
                 conn.execute(
                     "UPDATE jobs SET status='succeeded', result=%s, completed_at=now() WHERE id=%s",
                     (result, job["id"]),

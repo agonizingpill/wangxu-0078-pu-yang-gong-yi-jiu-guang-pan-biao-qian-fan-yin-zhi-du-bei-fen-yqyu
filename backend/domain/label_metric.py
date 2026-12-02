@@ -15,10 +15,20 @@ def metric(sample,prototype,radii):
     return .65*hashing+.35*landmark
 
 
+def inventory(conn):
+    return conn.execute(
+        "SELECT code,prototype_hex,radial_landmarks FROM disc_accessions ORDER BY code"
+    ).fetchall()
+
+
+def digest(rows):
+    return sha256(json.dumps(rows,sort_keys=True).encode()).hexdigest()
+
+
 def closest(conn,observed):
-    inventory=conn.execute("SELECT code,prototype_hex,radial_landmarks FROM disc_accessions ORDER BY code").fetchall()
+    models=inventory(conn)
     ranked=[]
-    for item in inventory:
+    for item in models:
         for orientation in ("face","mirrored"):
             ref=item["prototype_hex"]
             radial=item["radial_landmarks"]
@@ -27,5 +37,4 @@ def closest(conn,observed):
                 radial=radial[::-1]
             ranked.append({"code":item["code"],"orientation":orientation,"distance":metric(observed,ref,radial)})
     ranked.sort(key=lambda row:(row["distance"],row["code"],row["orientation"]))
-    digest=sha256(json.dumps(inventory,sort_keys=True).encode()).hexdigest()
-    return ranked[:4], digest
+    return ranked[:4], digest(models)

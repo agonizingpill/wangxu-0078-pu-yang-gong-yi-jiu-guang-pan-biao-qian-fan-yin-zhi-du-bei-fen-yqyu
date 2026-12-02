@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 
 from core.errors import DomainError
 from domain.catalog import Ref,accession,eligible
-from domain.inspections import inspection,prediction
+from domain.inspections import approved,inspection,lock_catalog,snapshot
 from domain.readbacks import readback
 
 
@@ -24,6 +24,9 @@ def get(conn,code):
 
 
 def release(conn,code,form,actor):
+    # Signing locks the catalogue generation first: whichever correction commits
+    # after this point cannot retroactively change what the manifest asserts.
+    generation=lock_catalog(conn)
     physical=accession(conn,code,lock=True)
     eligible(physical)
     proof=readback(conn,form.readback_code)
@@ -32,12 +35,23 @@ def release(conn,code,form,actor):
         raise DomainError(409,"Read-back is not from this accession and exact content")
     witness=conn.execute("SELECT * FROM reverse_side_witnesses WHERE inspection_code=%s",
                          (proof["inspection_code"],)).fetchone()
+    if witness is None:
+        raise DomainError(409,"Physical reverse-side evidence is required")
+    # A late-arriving older receipt is only admissible if the current catalogue
+    # still recognises the same disc; a stale judgment can never be waved through.
+    judgment=approved(conn,proof["inspection_code"],code)
+    if judgment["catalog_generation"]!=generation:
+        raise DomainError(409,"Optical label diagnosis is expired and must be recalculated")
     if actor in {proof["recorded_by"],witness["witnessed_by"],considered["collected_by"]}:
         raise DomainError(409,"Manifest reviewer must be independent of physical evidence")
+    frozen=snapshot(judgment)
     data={"accession":code,"physical_ring":physical["physical_ring"],"side_photo":witness["photo_ref"],
           "observed_sha":proof["observed_sha"],"read_only_receipt":proof["device_receipt"],
-          "orientation":prediction(conn,proof["inspection_code"])["orientation"]}
+          "orientation":judgment["orientation"],"catalog_generation":generation,
+          "prediction":frozen}
     digest=sha256(json.dumps(data,sort_keys=True,separators=(",",":")).encode()).hexdigest()
-    return conn.execute("INSERT INTO archive_manifests(code,accession_code,readback_code,manifest_sha,evidence,released_by) "
-                        "VALUES (%s,%s,%s,%s,%s,%s) RETURNING *",
-                        (form.code,code,form.readback_code,digest,Jsonb(data),actor)).fetchone()
+    return conn.execute("INSERT INTO archive_manifests(code,accession_code,readback_code,manifest_sha,evidence,"
+                        "released_by,catalog_generation,prediction_evidence) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+                        (form.code,code,form.readback_code,digest,Jsonb(data),actor,generation,
+                         Jsonb(frozen))).fetchone()

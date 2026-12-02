@@ -3,7 +3,7 @@ from pydantic import BaseModel
 
 from core.errors import DomainError
 from domain.catalog import Hash64,Ref,accession,eligible
-from domain.inspections import inspection,prediction
+from domain.inspections import approved,inspection,lock_catalog
 
 
 class ReadbackInput(BaseModel):
@@ -21,12 +21,13 @@ def readback(conn,code):
 
 
 def record(conn,code,form,actor):
+    # The catalogue must not move while a first read-only receipt is being
+    # accepted, otherwise the judgment it binds to could be superseded midway.
+    lock_catalog(conn)
     scan=inspection(conn,code,lock=True)
     expected=accession(conn,scan["accession_code"])
     eligible(expected)
-    found=prediction(conn,code)
-    if found["nearest_accession"]!=expected["code"] or found["score"]>.20 or found["margin"]<.055:
-        raise DomainError(409,"Optical label identity does not support this accession")
+    approved(conn,code,expected["code"])
     check=conn.execute("SELECT * FROM reverse_side_witnesses WHERE inspection_code=%s",(code,)).fetchone()
     if check is None:
         raise DomainError(409,"Physical reverse-side evidence is required")
